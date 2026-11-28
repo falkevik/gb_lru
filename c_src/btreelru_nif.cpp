@@ -46,20 +46,30 @@ void lru_dtor(ErlNifEnv* env, void *lru);
 void iterator_dtor(ErlNifEnv* env, void *it);
 void destroy_table(LRUBtree<ErlTerm,ErlTerm> *lru);
 
-int load(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info) {
+/* Open the resource types and create the atoms. Called from load (first
+ * load) and upgrade (hot code loading). On upgrade a newly built library
+ * starts with all of these globals zeroed, so it must set them up again
+ * and take over the resource types from the old library; otherwise
+ * tables created before the upgrade are not recognized and every call
+ * would use a NULL resource type and invalid atoms. */
+int init_lib(ErlNifEnv* env, ErlNifResourceFlags flags) {
     lruResource = enif_open_resource_type(env,
-		    "btreelru_nif",
+		    NULL,
 		    "lru",
 		    lru_dtor,
-		    resource_flags,
+		    flags,
 		    NULL);
 
     iteratorResource = enif_open_resource_type(env,
-		    "btreelru_nif", 
+		    NULL,
 		    "iterator",
 		    iterator_dtor,
-		    resource_flags,
+		    flags,
 		    NULL);
+
+    if (lruResource == NULL || iteratorResource == NULL) {
+	return -1;
+    }
 
     atom_ok	  = enif_make_atom(env, "ok");
     atom_key	  = enif_make_atom(env, "key");
@@ -74,12 +84,18 @@ int load(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info) {
     return 0;
 }
 
-int reload(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info){
-    return 0;
+int load(ErlNifEnv* env, void** priv_data, ERL_NIF_TERM load_info) {
+    return init_lib(env, ERL_NIF_RT_CREATE);
 }
 
-int upgrade(ErlNifEnv* env, void** priv_data,  void** old_priv_data,ERL_NIF_TERM load_info){
-    return 0;
+/* Hot code loading. RT_TAKEOVER makes existing tables and iterators use
+ * this library's destructors (and lets the old library be unloaded);
+ * RT_CREATE covers an old library that never opened a type. The resource
+ * layouts (object_resource, iterator_resource, LRUBtree, Store, ...) must
+ * stay compatible between versions that are upgraded in place. */
+int upgrade(ErlNifEnv* env, void** priv_data, void** old_priv_data,
+	    ERL_NIF_TERM load_info) {
+    return init_lib(env, resource_flags);
 }
 
 void lru_dtor(ErlNifEnv* env, void* _lru_btree) {
@@ -941,4 +957,4 @@ ErlNifFunc nif_funcs[] = {
 } /* anonymouse namespace ends */
 
 
-ERL_NIF_INIT(btree_lru, nif_funcs, load, reload, upgrade, NULL)
+ERL_NIF_INIT(btree_lru, nif_funcs, load, NULL, upgrade, NULL)

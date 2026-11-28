@@ -25,10 +25,15 @@
 
 -on_load(init/0).
 
+%% Look the library up through the application (gb_lru), not the module:
+%% during a code upgrade code:which(?MODULE) still returns the path of the
+%% version being replaced, so the fallback below would load the old
+%% release's NIF library. The fallback only covers running from a
+%% directory that is not laid out as the gb_lru application.
 init() ->
     Dir = "../priv",
-    PrivDir = 
-        case code:priv_dir(?MODULE) of
+    PrivDir =
+        case code:priv_dir(gb_lru) of
             {error, _} ->
                 case code:which(?MODULE) of
                     Filename when is_list(Filename) ->

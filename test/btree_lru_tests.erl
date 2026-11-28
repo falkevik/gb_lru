@@ -870,3 +870,133 @@ flush_lru_old_all(Acc) ->
     after 0 ->
         lists:reverse(Acc)
     end.
+
+%% =====================================================================
+%% Hot code loading
+%% =====================================================================
+
+%% Upgrade btree_lru the way a release upgrade does: a copy of the gb_lru
+%% application (ebin + priv) is put first in the code path and the module
+%% is loaded from it. btree_lru:init/0 finds the NIF library through
+%% code:priv_dir(gb_lru), so it opens the copy: a fresh library with zeroed
+%% globals, on which the VM calls upgrade() instead of load(). Tables,
+%% iterators and the registered pid created before the upgrade must keep
+%% working, and new tables must work too. Then the original application is
+%% made current again (a second upgrade) and everything is checked again.
+%%
+%% Without a working upgrade() the copied library never opens its resource
+%% types, so the first call after the upgrade fails with badarg (or the VM
+%% crashes on the invalid atoms).
+hot_upgrade_test_() ->
+    {timeout, 60, fun hot_upgrade/0}.
+
+hot_upgrade() ->
+    case {code:which(btree_lru), code:priv_dir(gb_lru)} of
+        {OrigBeam, OrigPriv} when is_list(OrigBeam), is_list(OrigPriv) ->
+            hot_upgrade(filename:absname(OrigBeam), OrigPriv);
+        Other ->
+            %% cover_compiled (no beam to reload from), or not running
+            %% from a gb_lru application directory.
+            ?debugFmt("skipping hot upgrade test: ~p", [Other])
+    end.
+
+hot_upgrade(OrigBeam, OrigPriv) ->
+    [OrigLib | _] = nif_libs(OrigPriv),
+    Tmp = make_temp_dir(),
+    TmpEbin = filename:join([Tmp, "gb_lru", "ebin"]),
+    TmpBeam = filename:join(TmpEbin, "btree_lru.beam"),
+    TmpLib = filename:join([Tmp, "gb_lru", "priv", filename:basename(OrigLib)]),
+    ok = filelib:ensure_dir(TmpBeam),
+    ok = filelib:ensure_dir(TmpLib),
+    {ok, _} = file:copy(OrigBeam, TmpBeam),
+    {ok, _} = file:copy(OrigLib, TmpLib),
+
+    %% State created by the original library.
+    {ok, Tab} = btree_lru:create(2),
+    ok = btree_lru:register_pid(Tab, self()),
+    ok = btree_lru:write(Tab, k1, v1),
+    ok = btree_lru:write(Tab, k2, v2),
+    {{k1, v1}, It} = btree_lru:seek(Tab, k1),
+    try
+        %% Upgrade 1: original application -> copy in Tmp.
+        true = code:add_patha(TmpEbin),
+        ?assertEqual(filename:absname(filename:dirname(TmpLib)),
+                     filename:absname(code:priv_dir(gb_lru))),
+        upgrade_to(TmpBeam),
+        ?assertEqual(TmpBeam, current_beam()),
+
+        ?assertEqual({ok, {k1, v1}}, btree_lru:read(Tab, k1)),
+        ?assertEqual({ok, {k2, v2}}, btree_lru:iterate_next(Tab, It)),
+        ?assertEqual({error, invalid}, btree_lru:iterate_next(Tab, It)),
+        ?assertEqual(self(), btree_lru:get_registered_pid(Tab)),
+        ?assertEqual(2, btree_lru:get_size(Tab)),
+        %% k1 was read (second chance), so writing k3 evicts k2.
+        ok = btree_lru:write(Tab, k3, v3),
+        ?assertEqual({lru_old, k2, v2}, receive_lru_old()),
+        ?assertEqual({error, invalid}, btree_lru:read(Tab, k2)),
+
+        {ok, Tab2} = btree_lru:create(10),
+        ok = btree_lru:write(Tab2, a, 1),
+        ?assertEqual({ok, {a, 1}}, btree_lru:read(Tab2, a)),
+
+        %% Upgrade 2: back to the original application.
+        true = code:del_path(TmpEbin),
+        ?assertEqual(filename:absname(OrigPriv),
+                     filename:absname(code:priv_dir(gb_lru))),
+        upgrade_to(OrigBeam),
+        ?assertEqual(OrigBeam, current_beam()),
+
+        ?assertEqual({ok, {k3, v3}}, btree_lru:read(Tab, k3)),
+        ?assertEqual({ok, {a, 1}}, btree_lru:read(Tab2, a)),
+        ok = btree_lru:write(Tab2, b, 2),
+        ?assertEqual({ok, {b, 2}}, btree_lru:read(Tab2, b)),
+
+        ?assertEqual(ok, btree_lru:close(Tab2)),
+        ?assertError(badarg, btree_lru:close(Tab2)),
+        ?assertEqual(ok, btree_lru:close(Tab)),
+        ?assertError(badarg, btree_lru:read(Tab, k1))
+    after
+        %% Make sure the original application is current again even if an
+        %% assertion failed half way.
+        code:del_path(TmpEbin),
+        current_beam() =:= OrigBeam orelse upgrade_to(OrigBeam),
+        flush_lru_old_all([]),
+        _ = file:del_dir_r(Tmp)
+    end.
+
+%% Load Beam as the new current version of btree_lru. Its on_load runs
+%% load_nif, which calls the library's upgrade(). The previous version
+%% becomes old code and is purged, which lets the VM unload its library.
+upgrade_to(Beam) ->
+    ?assert(code:soft_purge(btree_lru)),
+    ?assertEqual({module, btree_lru},
+                 code:load_abs(filename:rootname(Beam, ".beam"))),
+    ?assert(code:soft_purge(btree_lru)).
+
+current_beam() ->
+    filename:absname(code:which(btree_lru)).
+
+%% The NIF library file in a priv directory.
+nif_libs(Priv) ->
+    case filelib:wildcard("btreelru_nif.{so,dylib}", Priv) of
+        [] -> error({nif_library_not_found, Priv});
+        Libs -> [filename:join(Priv, L) || L <- Libs]
+    end.
+
+make_temp_dir() ->
+    Base = case os:getenv("TMPDIR") of
+               false -> "/tmp";
+               "" -> "/tmp";
+               T -> T
+           end,
+    Dir = filename:join(Base, "btree_lru_upgrade_" ++
+                            integer_to_list(erlang:unique_integer([positive]))),
+    ok = file:make_dir(Dir),
+    Dir.
+
+receive_lru_old() ->
+    receive
+        {lru_old, _, _} = Msg -> Msg
+    after 1000 ->
+        timeout
+    end.
