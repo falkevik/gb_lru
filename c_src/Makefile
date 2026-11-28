@@ -37,7 +37,7 @@ $(PRIV_OBJS_DIR):
 $(PRIV_BIN_DIR):
 	mkdir -p $@
 
-$(PRIV_DIR)/btreelru_nif.so: btreelru_nif.cpp binary.h lru.h murmurhash2.h
+$(PRIV_DIR)/btreelru_nif.so: btreelru_nif.cpp binary.h lru.h murmurhash2.h erlterm.h rwlock.h
 	$(CXX) $(CFLAGS) $< $(LDFLAGS) -o $@ 
 	
 

@@ -1,4 +1,5 @@
 #include <iostream>
+#include <cstdlib>
 #include "lru.h"
 
 Binary get_data(LRUNode<Binary,Binary>* node) {
@@ -16,7 +17,9 @@ void node_free(LRUBtree<Binary,Binary> *lru, LRUNode<Binary,Binary> *node) {
 
 int main(int argc, char** argv) {
 
-  LRUBtree<Binary,Binary> btree(atoi(argv[1]), node_free);
+  // Optional argument: max size (entries). Defaults to 100.
+  unsigned long max_size = argc > 1 ? strtoul(argv[1], NULL, 10) : 100;
+  LRUBtree<Binary,Binary> btree(max_size, node_free);
   Binary key1,key1copy,key3,key2,key5,key6,key7,key10,key11;
   Binary data1, data2, data5, data6, data7, data1ov1, data1ov2, data1ov3;
 
@@ -85,12 +88,12 @@ int main(int argc, char** argv) {
   if (btree.getLatest()->next)
     std::cout << "get latest->next->data " << btree.getLatest()->next->data << std::endl;
 
-  std::cout << "first in bmap " << btree.bmap.begin()->first << " -> " << btree.bmap.begin()->second->data << std::endl;
-  std::cout << "last  in bmap " << btree.bmap.rbegin()->first << " -> " << btree.bmap.rbegin()->second->data << std::endl;
+  std::cout << "first in bmap " << btree.bmap.begin()->first << " -> " << btree.bmap.begin()->second.data << std::endl;
+  std::cout << "last  in bmap " << btree.bmap.rbegin()->first << " -> " << btree.bmap.rbegin()->second.data << std::endl;
   std::cout << std::endl; 
 
   for (auto it=btree.bmap.begin(); it !=btree.bmap.end(); it++) {
-    std::cout << it->first << " => " << it->second->data << std::endl;
+    std::cout << it->first << " => " << it->second.data << std::endl;
   }
  
   std::cout << "key2 < key11 = " << (key2 < key11) << std::endl;
@@ -99,7 +102,7 @@ int main(int argc, char** argv) {
   LRUBtree<Binary,Binary>::iterator low_it = btree.bmap.lower_bound(key3);
   LRUBtree<Binary,Binary>::iterator up_it  = btree.bmap.upper_bound(key10);
   for (; (low_it != up_it) && low_it !=btree.bmap.end(); low_it++) {
-    std::cout << low_it->second->key << " => " << low_it->second->data << std::endl;
+    std::cout << low_it->first << " => " << low_it->second.data << std::endl;
   }
   
   std::cout << "range of data between key10 and key3" << std::endl;
@@ -109,7 +112,7 @@ int main(int argc, char** argv) {
   LRUBtree<Binary,Binary>::reverse_iterator rev_stop(it_stop);
 
   for (; (rev_stop != rev_start) && (rev_start != btree.bmap.rend()); rev_start++) {
-    std::cout << rev_start->first << " => " << rev_start->second->data << std::endl;
+    std::cout << rev_start->first << " => " << rev_start->second.data << std::endl;
   }
     
   return EXIT_SUCCESS;

@@ -2,5 +2,5 @@
  [{description, "gb_lru"},
   {vsn, "0.1"},
   {registered, []},
-  {applications, []}
+  {applications, [kernel, stdlib]}
  ]}.
